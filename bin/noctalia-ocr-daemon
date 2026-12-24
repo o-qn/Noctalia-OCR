@@ -2,7 +2,9 @@
 """Warm Unix-socket OCR daemon powered by RapidOCR PP-OCRv5 (English + Arabic + Numbers)."""
 from __future__ import annotations
 
+import ctypes
 import fcntl
+import glob
 import importlib.util
 import json
 import os
@@ -22,13 +24,108 @@ LOCK_FILE = RUNTIME_DIR / "noctalia-ocr.lock"
 SOCK_FILE = RUNTIME_DIR / "noctalia-ocr.sock"
 MAX_IMAGE_BYTES = 32 * 1024 * 1024
 
-# Re-exec inside the OCR Python environment when deps aren't present in the current interpreter.
-if (
-    importlib.util.find_spec("rapidocr") is None
-    and VENV_PYTHON.is_file()
-    and Path(sys.executable).resolve() != VENV_PYTHON.resolve()
-):
-    os.execv(str(VENV_PYTHON), [str(VENV_PYTHON), __file__, *sys.argv[1:]])
+def _elf_arch(path: Path) -> tuple[int, bytes] | None:
+    try:
+        with path.open("rb") as fh:
+            hdr = fh.read(20)
+        if len(hdr) < 20 or hdr[:4] != b"\x7fELF":
+            return None
+        return hdr[4], hdr[18:20]
+    except OSError:
+        return None
+
+
+def _soname_version(path: Path) -> tuple[int, ...]:
+    try:
+        name = path.resolve().name
+    except OSError:
+        name = path.name
+    return tuple(int(m) for m in re.findall(r"\d+", name))
+
+
+def _find_missing_shared_lib_dirs(target_py: str) -> list[str]:
+    """Locate C++/runtime libs on NixOS where Nix-patched Python ignores nix-ld."""
+    required: list[tuple[str, tuple[str, ...]]] = [
+        ("libstdc++.so.6", ("/nix/store/*-gcc-*/lib/libstdc++.so.6",)),
+        ("libgcc_s.so.1", ("/nix/store/*-gcc-*/lib/libgcc_s.so.1",)),
+        ("libz.so.1", ("/nix/store/*-zlib-*/lib/libz.so.1",)),
+    ]
+
+    missing: list[tuple[str, tuple[str, ...]]] = []
+    for soname, patterns in required:
+        try:
+            ctypes.CDLL(soname)
+        except OSError:
+            missing.append((soname, patterns))
+
+    if not missing:
+        return []
+
+    host_arch = _elf_arch(Path(target_py).resolve()) or _elf_arch(Path(sys.executable).resolve())
+
+    def _matches_host(candidate: Path) -> bool:
+        if not candidate.is_file():
+            return False
+        if host_arch is None:
+            return True
+        return _elf_arch(candidate) == host_arch
+
+    search_dirs: list[Path] = []
+    for raw in os.environ.get("NIX_LD_LIBRARY_PATH", "").split(":"):
+        if raw:
+            p = Path(raw)
+            if p.is_dir():
+                search_dirs.append(p)
+    for default_dir in ("/run/current-system/sw/share/nix-ld/lib", "/run/current-system/sw/lib"):
+        p = Path(default_dir)
+        if p.is_dir() and p not in search_dirs:
+            search_dirs.append(p)
+
+    found_dirs: list[str] = []
+    for soname, patterns in missing:
+        chosen_dir: str | None = None
+        for d in [Path(x) for x in found_dirs] + search_dirs:
+            if _matches_host(d / soname):
+                chosen_dir = str(d)
+                break
+        if chosen_dir is None and Path("/nix/store").is_dir():
+            candidates: list[Path] = []
+            for pat in patterns:
+                for match in glob.glob(pat):
+                    p = Path(match)
+                    if _matches_host(p):
+                        candidates.append(p)
+            if candidates:
+                best = max(candidates, key=lambda p: (_soname_version(p), p.stat().st_mtime))
+                chosen_dir = str(best.parent)
+        if chosen_dir and chosen_dir not in found_dirs:
+            found_dirs.append(chosen_dir)
+
+    return found_dirs
+
+
+def _bootstrap_runtime() -> None:
+    need_venv = (
+        importlib.util.find_spec("rapidocr") is None
+        and VENV_PYTHON.is_file()
+        and Path(sys.executable).resolve() != VENV_PYTHON.resolve()
+    )
+    target_py = str(VENV_PYTHON) if need_venv else sys.executable
+
+    extra_lib_dirs: list[str] = []
+    if not os.environ.get("_NOCTALIA_OCR_LD_REEXEC"):
+        extra_lib_dirs = _find_missing_shared_lib_dirs(target_py)
+
+    if need_venv or extra_lib_dirs:
+        if extra_lib_dirs:
+            cur = [d for d in os.environ.get("LD_LIBRARY_PATH", "").split(":") if d]
+            merged = extra_lib_dirs + [d for d in cur if d not in extra_lib_dirs]
+            os.environ["LD_LIBRARY_PATH"] = ":".join(merged)
+            os.environ["_NOCTALIA_OCR_LD_REEXEC"] = "1"
+        os.execv(target_py, [target_py, __file__, *sys.argv[1:]])
+
+
+_bootstrap_runtime()
 
 import cv2  # noqa: E402
 import numpy as np  # noqa: E402
@@ -408,7 +505,13 @@ class HybridOCREngine:
         return "\n".join(out_lines), elapsed_ms
 
 
-def main() -> int:
+def main(argv: list[str] | None = None) -> int:
+    args = argv if argv is not None else sys.argv[1:]
+    if "--warmup" in args:
+        HybridOCREngine()
+        print("Models ready.")
+        return 0
+
     RUNTIME_DIR.mkdir(parents=True, exist_ok=True)
     lock_handle = LOCK_FILE.open("w", encoding="utf-8")
     try:

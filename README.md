@@ -71,7 +71,6 @@ noctalia-ocr image.png --stdout  # print extracted text to stdout
 
 ## NixOS
 
-Compositor- and distro-agnostic at runtime. Because PyPI `onnxruntime`/`opencv` wheels dynamically link standard C++ libraries:
+Works out of the box with `./install.sh` — `noctalia-ocr-daemon` automatically resolves `libstdc++.so.6`, `libgcc_s.so.1`, and `libz.so.1` from `NIX_LD_LIBRARY_PATH` / `/run/current-system/sw/share/nix-ld/lib` (or `/nix/store`) for Nix-packaged Python before importing `numpy`/`onnxruntime`/`opencv`.
 
-- With `programs.nix-ld.enable = true` (including `stdenv.cc.cc.lib`, `zlib`, `glib`), `./install.sh` works directly.
-- Without `nix-ld`, point `NOCTALIA_OCR_PYTHON` at a Nix Python environment containing `rapidocr`, `python-bidi`, `onnxruntime`, `opencv4`, and `pillow`.
+You can also point `NOCTALIA_OCR_PYTHON` at a custom Nix Python environment containing `rapidocr`, `python-bidi`, `onnxruntime`, `opencv4`, and `pillow`.

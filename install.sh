@@ -19,7 +19,11 @@ if [[ -n "${NOCTALIA_OCR_PYTHON:-}" && -x "$NOCTALIA_OCR_PYTHON" ]]; then
 elif command -v uv >/dev/null 2>&1; then
     if [[ ! -x "$VENV_DIR/bin/python" ]]; then
         printf '==> Creating virtualenv in %s\n' "$VENV_DIR"
-        uv venv "$VENV_DIR" --python 3.12 || uv venv "$VENV_DIR"
+        if [[ -e /etc/NIXOS ]]; then
+            uv venv "$VENV_DIR" --python-preference only-system || python3 -m venv "$VENV_DIR"
+        else
+            uv venv "$VENV_DIR" --python 3.12 || uv venv "$VENV_DIR"
+        fi
     fi
     printf '==> Installing RapidOCR (PP-OCRv5 + RTL) and ONNX Runtime\n'
     uv pip install --python "$VENV_DIR/bin/python" \
@@ -37,24 +41,6 @@ else
 fi
 
 printf '==> Pre-downloading PP-OCRv5 ONNX models (det + Arabic + English)\n'
-"$PY" - <<'PY'
-import numpy as np
-from rapidocr import LangRec, ModelType, OCRVersion, RapidOCR
-
-dummy_det = np.full((64, 256, 3), 255, dtype=np.uint8)
-dummy_rec = np.full((48, 160, 3), 255, dtype=np.uint8)
-for lang in (LangRec.ARABIC, LangRec.EN):
-    engine = RapidOCR(params={
-        "Det.ocr_version": OCRVersion.PPOCRV5,
-        "Det.model_type": ModelType.MOBILE,
-        "Rec.ocr_version": OCRVersion.PPOCRV5,
-        "Rec.model_type": ModelType.MOBILE,
-        "Rec.lang_type": lang,
-        "Global.use_cls": False,
-    })
-    engine(dummy_det, use_det=True, use_cls=False, use_rec=False)
-    engine(dummy_rec, use_det=False, use_cls=False, use_rec=True)
-print("Models ready.")
-PY
+"$PY" "$BIN_DIR/noctalia-ocr-daemon" --warmup
 
 printf 'Installed noctalia-ocr to %s\n' "$BIN_DIR"
