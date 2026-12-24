@@ -203,13 +203,17 @@ def warp_quad(img: np.ndarray, box: Any) -> np.ndarray:
     return crop
 
 
-def split_wide_crop(crop: np.ndarray, max_ar: float = 5.5) -> list[tuple[np.ndarray, int, int]]:
+def split_wide_crop(
+    crop: np.ndarray, trigger_ar: float = 8.0, max_ar: float = 5.5
+) -> list[tuple[np.ndarray, int, int]]:
     """Split an ultra-wide deskewed line crop at vertical whitespace valleys.
 
+    Medium crops (<= trigger_ar) stay intact so headings aren't sliced mid-phrase;
+    wider lines (> trigger_ar) split into ~max_ar chunks for Arabic PP-OCRv5.
     Returns (sub_crop, px_start, px_end) tuples in left-to-right crop coordinates.
     """
     h, w = crop.shape[:2]
-    if w / max(1, h) <= max_ar or w < 32 or h < 6:
+    if w / max(1, h) <= trigger_ar or w < 32 or h < 6:
         return [(crop, 0, w)]
 
     # Polarity-invariant foreground mask (works on both light scans and dark UI themes).
