@@ -43,4 +43,12 @@ fi
 printf '==> Pre-downloading PP-OCRv5 ONNX models (det + Arabic + English)\n'
 "$PY" "$BIN_DIR/noctalia-ocr-daemon" --warmup
 
+LOCK_FILE="${XDG_RUNTIME_DIR:-/run/user/$(id -u)}/noctalia-ocr.lock"
+if [[ -f "$LOCK_FILE" ]]; then
+    OLD_PID="$(tr -cd '0-9' < "$LOCK_FILE" || true)"
+    if [[ -n "$OLD_PID" ]] && kill -0 "$OLD_PID" 2>/dev/null; then
+        kill "$OLD_PID" 2>/dev/null || true
+    fi
+fi
+
 printf 'Installed noctalia-ocr to %s\n' "$BIN_DIR"
